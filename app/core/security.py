@@ -1,9 +1,12 @@
 import re
+from typing import Optional, Pattern
+
 import sqlparse
-from typing import Pattern
-from graph.state import SQLValidationResult
 from sqlparse.sql import Identifier, IdentifierList, Parenthesis
-from sqlparse.tokens import DDL, DML, Keyword, Comment
+from sqlparse.tokens import Comment, DDL, DML, Keyword
+
+from core import config
+from graph.state import SQLValidationResult
 
 # 1. Direct prompt override attempts
 PROMPT_OVERRIDE_PATTERNS: list[Pattern[str]] = [
@@ -78,12 +81,11 @@ PRIVATE_IP_PATTERN = re.compile(
     r")\b"
 )
 
-MUTATING_KEYWORDS = {
+WRITE_ALLOWED_COMMANDS = {"SELECT", "WITH", "INSERT", "UPDATE", "DELETE"}
+
+ALWAYS_BLOCKED_KEYWORDS = {
     "DROP",
-    "DELETE",
     "TRUNCATE",
-    "UPDATE",
-    "INSERT",
     "ALTER",
     "GRANT",
     "EXEC",
@@ -95,12 +97,17 @@ MUTATING_KEYWORDS = {
     "CALL",
     "COMMIT",
     "ROLLBACK",
+    "ATTACH",
+    "DETACH",
+    "PRAGMA",
 }
+
+MUTATING_KEYWORDS = ALWAYS_BLOCKED_KEYWORDS | {"INSERT", "UPDATE", "DELETE"}
 
 ALLOWED_COMMANDS = {"SELECT", "WITH"}
 
 
-def insepect_prompt_safety(text: str) -> None:
+def inspect_prompt_safety(text: str) -> None:
     detected = []
 
     signatures = {
@@ -115,6 +122,26 @@ def insepect_prompt_safety(text: str) -> None:
 
     if detected:
         raise SystemError("Security Issues!")
+
+
+def sanitize_retrieved_context(text: str) -> str:
+    """Neutralize embedded prompt-injection lines and redact secrets."""
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+
+    cleaned_lines = []
+    all_patterns = (
+        PROMPT_OVERRIDE_PATTERNS
+        + SYSTEM_PROMPT_EXTRACTION_PATTERNS
+        + DESTRUCTIVE_SQL_PATTERNS
+    )
+    for line in text.splitlines():
+        if any(pattern.search(line) for pattern in all_patterns):
+            cleaned_lines.append("[REDACTED_INJECTION_ATTEMPT]")
+        else:
+            cleaned_lines.append(line)
+
+    return redact_sensitive_data("\n".join(cleaned_lines))
 
 
 def redact_sensitive_data(text: str) -> str:
@@ -145,14 +172,14 @@ def _meaningful_tokens(token_list):
         yield token
 
 
-def _find_mutations(token_list):
+def _find_mutations(token_list, blocked_keywords=MUTATING_KEYWORDS):
     """Recursively find mutating or privileged SQL keywords."""
     for token in token_list.tokens:
         if token.is_group:
-            yield from _find_mutations(token)
+            yield from _find_mutations(token, blocked_keywords)
         elif token.ttype in Keyword or token.ttype in DML or token.ttype in DDL:
             keyword = token.value.upper()
-            if keyword in MUTATING_KEYWORDS:
+            if keyword in blocked_keywords:
                 yield keyword
 
 
@@ -183,7 +210,7 @@ def _extract_tables(token_list):
 
         normalized = token.value.upper()
 
-        if token.ttype in Keyword and normalized in {"FROM", "JOIN"}:
+        if token.ttype in Keyword and normalized in {"FROM", "JOIN", "INTO", "UPDATE"}:
             expect_table = True
             continue
 
@@ -231,13 +258,25 @@ def _extract_tables(token_list):
     return tables
 
 
-def validate_sql_safety(sql: str) -> SQLValidationResult:
+def validate_sql_safety(
+    sql: str, allow_writes: Optional[bool] = None
+) -> SQLValidationResult:
     if not isinstance(sql, str) or not sql.strip():
         return SQLValidationResult(
             is_valid=False,
             tables_referenced=[],
             error_message="SQL query must be a non-empty string.",
         )
+
+    writes_enabled = (
+        config.settings.allow_db_writes if allow_writes is None else allow_writes
+    )
+    allowed_commands = (
+        WRITE_ALLOWED_COMMANDS if writes_enabled else ALLOWED_COMMANDS
+    )
+    blocked_keywords = (
+        ALWAYS_BLOCKED_KEYWORDS if writes_enabled else MUTATING_KEYWORDS
+    )
 
     try:
         statements = [
@@ -258,21 +297,36 @@ def validate_sql_safety(sql: str) -> SQLValidationResult:
 
         first_command = tokens[0].value.upper()
 
-        if first_command not in {"SELECT", "WITH"}:
+        if first_command not in allowed_commands:
+            allowed_label = ", ".join(sorted(allowed_commands))
             return SQLValidationResult(
                 is_valid=False,
                 tables_referenced=[],
-                error_message="Only SELECT or read-only WITH queries are allowed.",
+                error_message=(
+                    f"Only {allowed_label} queries are allowed."
+                ),
             )
 
-        if statement.get_type().upper() != "SELECT":
+        stmt_type = statement.get_type().upper()
+        if not writes_enabled and stmt_type != "SELECT":
             return SQLValidationResult(
                 is_valid=False,
                 tables_referenced=[],
                 error_message="Only read-only SELECT queries are allowed.",
             )
 
-        mutations = sorted(set(_find_mutations(statement)))
+        if writes_enabled and stmt_type not in {"SELECT", "INSERT", "UPDATE", "DELETE"}:
+            return SQLValidationResult(
+                is_valid=False,
+                tables_referenced=[],
+                error_message=(
+                    "Only SELECT, INSERT, UPDATE, or DELETE queries are allowed."
+                ),
+            )
+
+        mutations = sorted(
+            set(_find_mutations(statement, blocked_keywords=blocked_keywords))
+        )
 
         if mutations:
             return SQLValidationResult(

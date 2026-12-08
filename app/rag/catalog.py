@@ -1,443 +1,196 @@
+"""Enterprise data catalog & PDF document loader for QuantQuery RAG.
 
-import os
-from typing import List, Dict, Any
+Dynamically introspects ``quantquery.db`` so any raw-database schema or
+tenant changes are reflected automatically, and loads all PDFs listed in
+``pdfs_metadata.json`` with their ACL/version metadata.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 from langchain_core.documents import Document
 
+from core.config import get_role_permissions, settings
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-DEFAULT_TENANT_ID = os.getenv(
-    "ENTERPRISE_TENANT_ID",
-    "tenant_001"
-)
-
-DOC_VERSION = "v1"
-
-
-# ============================================================
-# ENTERPRISE DATA CATALOG
-# ============================================================
-
-CATALOG_DEFINITIONS: List[Dict[str, Any]] = [
-
-    # --------------------------------------------------------
-    # 1. DEPARTMENTS
-    # --------------------------------------------------------
-
-    {
-        "table_name": "departments",
-
+# Enriched semantic metadata for known tables in quantquery.db.
+# Any new table added directly to quantquery.db is still auto-discovered.
+TABLE_SEMANTICS: Dict[str, Dict[str, Any]] = {
+    "tenants": {
         "purpose": (
-            "Stores enterprise department information, "
-            "including department names and allocated budget limits. "
-            "Used for organizational reporting, budget monitoring, "
-            "department-level cost analysis, and financial planning."
+            "Stores enterprise tenant organizations, subscription tiers, "
+            "and onboarding dates."
         ),
-
-        "columns": [
-            {
-                "name": "dept_id",
-                "type": "INTEGER",
-                "meaning": (
-                    "Unique identifier of a department. "
-                    "Primary key within a tenant."
-                )
-            },
-            {
-                "name": "dept_name",
-                "type": "TEXT",
-                "meaning": (
-                    "Official department name, such as Engineering, "
-                    "Finance, Human Resources, or Marketing."
-                )
-            },
-            {
-                "name": "budget_limit",
-                "type": "REAL",
-                "meaning": (
-                    "Maximum allocated budget for the department. "
-                    "Used to compare allocated budgets against "
-                    "actual expenditure."
-                )
-            },
-            {
-                "name": "tenant_id",
-                "type": "TEXT",
-                "meaning": (
-                    "Identifies the organization that owns the "
-                    "department record. Used for tenant isolation."
-                )
-            }
-        ],
-
         "business_questions": [
-            "What is the budget allocated to each department?",
-            "Which department has the highest budget?",
-            "What is the total budget across all departments?",
-            "Compare department budgets."
+            "Which enterprise tenants exist and what tier are they on?",
+            "When was this tenant onboarded?",
         ],
-
         "joins": [
-            (
-                "JOIN employees ON "
-                "departments.dept_id = employees.dept_id "
-                "AND departments.tenant_id = employees.tenant_id"
-            ),
-            (
-                "JOIN cloud_spend ON "
-                "departments.dept_id = cloud_spend.dept_id "
-                "AND departments.tenant_id = cloud_spend.tenant_id"
-            )
+            "JOIN departments ON tenants.tenant_id = departments.tenant_id",
         ],
-
-        "allowed_roles": [
-            "hr",
-            "hr_admin",
-            "finops",
-            "cloud_admin",
-            "executive"
-        ],
-
-        "allowed_columns": [
-            "dept_id",
-            "dept_name",
-            "budget_limit",
-            "tenant_id"
-        ]
     },
-
-    # --------------------------------------------------------
-    # 2. EMPLOYEES - GENERAL INFORMATION
-    # --------------------------------------------------------
-
-    {
-        "table_name": "employees",
-
+    "departments": {
         "purpose": (
-            "Stores employee organizational information, including "
-            "employee identifiers, names, department assignments, "
-            "and job designations. Used for workforce reporting, "
-            "headcount analysis, and organizational analytics."
+            "Stores enterprise department information, including department "
+            "names, monthly USD budgets, and cost center codes."
         ),
-
-        "columns": [
-            {
-                "name": "emp_id",
-                "type": "INTEGER",
-                "meaning": (
-                    "Unique employee identifier. Primary key "
-                    "within a tenant."
-                )
-            },
-            {
-                "name": "name",
-                "type": "TEXT",
-                "meaning": (
-                    "Employee's full name."
-                )
-            },
-            {
-                "name": "dept_id",
-                "type": "INTEGER",
-                "meaning": (
-                    "Department identifier associated with "
-                    "the employee. References departments.dept_id."
-                )
-            },
-            {
-                "name": "role",
-                "type": "TEXT",
-                "meaning": (
-                    "Employee's job designation, such as Software "
-                    "Engineer, HR Manager, or Financial Analyst. "
-                    "This is the employee's job title, not their "
-                    "application access role."
-                )
-            },
-            {
-                "name": "tenant_id",
-                "type": "TEXT",
-                "meaning": (
-                    "Identifies the organization that owns "
-                    "the employee record."
-                )
-            }
+        "business_questions": [
+            "What is the monthly budget allocated to each department?",
+            "Which department has the highest budget?",
+            "Compare department budgets against cloud spend.",
         ],
-
+        "joins": [
+            "JOIN employees ON departments.dept_id = employees.dept_id",
+            "JOIN cloud_spend ON departments.dept_id = cloud_spend.dept_id",
+        ],
+    },
+    "employees": {
+        "purpose": (
+            "Stores employee and contractor records, job titles, employment "
+            "types (FTE vs Contractor), hire dates, manager hierarchy, and "
+            "compensation (salary_usd, NULL for contractors)."
+        ),
         "business_questions": [
             "How many employees work in each department?",
-            "List employees belonging to Engineering.",
-            "Which department has the highest headcount?",
-            "Show employee names and job designations."
+            "What is the average FTE salary by department?",
+            "Which employees are contractors vs FTEs?",
         ],
-
         "joins": [
-            (
-                "JOIN departments ON "
-                "employees.dept_id = departments.dept_id "
-                "AND employees.tenant_id = departments.tenant_id"
-            )
+            "JOIN departments ON employees.dept_id = departments.dept_id",
         ],
-
-        "allowed_roles": [
-            "hr",
-            "hr_admin"
-        ],
-
-        "allowed_columns": [
-            "emp_id",
-            "name",
-            "dept_id",
-            "role",
-            "tenant_id"
-        ]
     },
-
-    # --------------------------------------------------------
-    # 3. EMPLOYEES - SENSITIVE SALARY INFORMATION
-    # --------------------------------------------------------
-
-    {
-        "table_name": "employees",
-
+    "cloud_spend": {
         "purpose": (
-            "Contains confidential employee compensation information. "
-            "The salary attribute represents an employee's salary "
-            "and supports authorized compensation analysis, payroll "
-            "reporting, and workforce cost analysis."
+            "Tracks monthly cloud infrastructure and AI API expenditure "
+            "across departments, providers, services, and anomaly flags."
         ),
-
-        "columns": [
-            {
-                "name": "emp_id",
-                "type": "INTEGER",
-                "meaning": (
-                    "Unique employee identifier used to associate "
-                    "compensation information with an employee."
-                )
-            },
-            {
-                "name": "salary",
-                "type": "REAL",
-                "meaning": (
-                    "Employee salary amount. Sensitive financial "
-                    "information. Access is restricted to explicitly "
-                    "authorized roles."
-                )
-            },
-            {
-                "name": "dept_id",
-                "type": "INTEGER",
-                "meaning": (
-                    "Department identifier used for authorized "
-                    "department-level compensation analysis."
-                )
-            },
-            {
-                "name": "tenant_id",
-                "type": "TEXT",
-                "meaning": (
-                    "Identifies the organization that owns "
-                    "the compensation record."
-                )
-            }
-        ],
-
         "business_questions": [
-            "What is the average salary by department?",
-            "What is the total salary expenditure?",
-            "Which department has the highest salary expenditure?",
-            "What is the average employee compensation?"
+            "What is the total cloud spend by service or provider?",
+            "Which billing records were flagged with is_anomaly = 1?",
+            "Show monthly cloud burn rate trends.",
         ],
-
         "joins": [
-            (
-                "JOIN departments ON "
-                "employees.dept_id = departments.dept_id "
-                "AND employees.tenant_id = departments.tenant_id"
-            )
+            "JOIN departments ON cloud_spend.dept_id = departments.dept_id",
         ],
-
-        "allowed_roles": [
-            "hr_admin"
-        ],
-
-        "allowed_columns": [
-            "emp_id",
-            "salary",
-            "dept_id",
-            "tenant_id"
-        ]
     },
-
-    # --------------------------------------------------------
-    # 4. CLOUD SPEND
-    # --------------------------------------------------------
-
-    {
-        "table_name": "cloud_spend",
-
+    "query_audit_log": {
         "purpose": (
-            "Tracks monthly cloud infrastructure and platform "
-            "expenditure across enterprise departments. Includes "
-            "cloud service names, monthly charges, and billing periods. "
-            "Used for FinOps reporting, cloud cost optimization, "
-            "budget monitoring, and infrastructure cost analysis."
+            "Audit trail of executed and blocked SQL queries per tenant "
+            "and user."
         ),
-
-        "columns": [
-            {
-                "name": "record_id",
-                "type": "INTEGER",
-                "meaning": (
-                    "Unique identifier for an individual cloud "
-                    "spending record."
-                )
-            },
-            {
-                "name": "dept_id",
-                "type": "INTEGER",
-                "meaning": (
-                    "Department responsible for the cloud expenditure. "
-                    "References departments.dept_id."
-                )
-            },
-            {
-                "name": "service_name",
-                "type": "TEXT",
-                "meaning": (
-                    "Name of the cloud service generating the expense, "
-                    "such as AWS EC2, AWS S3, Azure OpenAI, "
-                    "or Google BigQuery."
-                )
-            },
-            {
-                "name": "monthly_cost_usd",
-                "type": "REAL",
-                "meaning": (
-                    "Cloud service charge in USD for the specified "
-                    "billing month. Used for cost aggregation, "
-                    "trend analysis, and budget comparisons."
-                )
-            },
-            {
-                "name": "billing_month",
-                "type": "TEXT",
-                "meaning": (
-                    "Billing period associated with the cloud expense, "
-                    "stored in YYYY-MM format."
-                )
-            },
-            {
-                "name": "tenant_id",
-                "type": "TEXT",
-                "meaning": (
-                    "Identifies the organization that owns "
-                    "the cloud spending record."
-                )
-            }
-        ],
-
         "business_questions": [
-            "What is the total cloud spend by service?",
-            "Which department spends the most on cloud infrastructure?",
-            "Show monthly cloud spending trends.",
-            "Which cloud services have the highest costs?",
-            "Compare cloud spending against department budgets."
+            "Which queries were blocked by ACLs?",
+            "Show recent SQL audit log entries.",
         ],
-
         "joins": [
-            (
-                "JOIN departments ON "
-                "cloud_spend.dept_id = departments.dept_id "
-                "AND cloud_spend.tenant_id = departments.tenant_id"
-            )
+            "JOIN tenants ON query_audit_log.tenant_id = tenants.tenant_id",
         ],
+    },
+}
 
-        "allowed_roles": [
-            "finops",
-            "cloud_admin",
-            "executive"
-        ],
 
-        "allowed_columns": [
-            "record_id",
-            "dept_id",
-            "service_name",
-            "monthly_cost_usd",
-            "billing_month",
-            "tenant_id"
+def _get_tenants_from_db(conn: sqlite3.Connection) -> List[str]:
+    """Return all tenant_ids from ``quantquery.db`` (fallback to default)."""
+    try:
+        rows = conn.execute("SELECT tenant_id FROM tenants").fetchall()
+        tenants = [row[0] for row in rows if row[0]]
+        if tenants:
+            return tenants
+    except sqlite3.Error:
+        pass
+    return [settings.default_tenant_id]
+
+
+def _introspect_db_tables(
+    conn: sqlite3.Connection,
+) -> Dict[str, List[Dict[str, str]]]:
+    """Read live table and column definitions from ``quantquery.db``."""
+    tables: Dict[str, List[Dict[str, str]]] = {}
+    rows = conn.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name NOT LIKE 'sqlite_%'
+        ORDER BY name
+        """
+    ).fetchall()
+
+    for (table_name,) in rows:
+        cols = conn.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+        tables[table_name] = [
+            {"name": col[1], "type": (col[2] or "TEXT").upper()}
+            for col in cols
         ]
-    }
-]
+    return tables
 
 
-# ============================================================
-# DOCUMENT BUILDER
-# ============================================================
+def _roles_for_table(table_name: str) -> List[str]:
+    """Derive allowed roles for ``table_name`` from ``.env`` permissions."""
+    role_perms = get_role_permissions()
+    return sorted(
+        role
+        for role, perms in role_perms.items()
+        if table_name in perms.get("tables", [])
+    )
+
+
+def _columns_for_table_and_roles(
+    table_name: str, all_cols: List[str], roles: List[str]
+) -> List[str]:
+    """Union of columns visible across ``roles`` for ``table_name``."""
+    role_perms = get_role_permissions()
+    allowed = set()
+    for role in roles:
+        perms = role_perms.get(role, {})
+        cols = perms.get("columns", {}).get(table_name, ["*"])
+        if "*" in cols:
+            return list(all_cols)
+        allowed.update(cols)
+    return [col for col in all_cols if col in allowed]
+
 
 def build_catalog_document(
-    definition: Dict[str, Any],
-    tenant_id: str
+    table_name: str,
+    columns: List[Dict[str, str]],
+    tenant_id: str,
+    allowed_roles: List[str],
+    allowed_columns: List[str],
 ) -> Document:
-    """
-    Converts an enterprise catalog definition into
-    a LangChain Document.
-    """
-
-    table_name = definition["table_name"]
-
-    # --------------------------------------------------------
-    # Build column documentation
-    # --------------------------------------------------------
-
-    column_descriptions = []
-
-    for column in definition["columns"]:
-
-        column_descriptions.append(
-            f"- {column['name']} ({column['type']}): "
-            f"{column['meaning']}"
-        )
-
-    columns_text = "\n".join(column_descriptions)
-
-    # --------------------------------------------------------
-    # Build business questions
-    # --------------------------------------------------------
-
-    business_questions = "\n".join(
-        f"- {question}"
-        for question in definition["business_questions"]
+    """Convert a live database table definition into a LangChain Document."""
+    semantics = TABLE_SEMANTICS.get(table_name, {})
+    purpose = semantics.get(
+        "purpose",
+        f"Enterprise database table '{table_name}' from quantquery.db.",
     )
-
-    # --------------------------------------------------------
-    # Build analytical joins
-    # --------------------------------------------------------
-
-    joins_text = "\n".join(
-        f"- {join}"
-        for join in definition["joins"]
+    questions = semantics.get(
+        "business_questions",
+        [f"Query records from {table_name}."],
     )
+    joins = semantics.get("joins", [])
 
-    # --------------------------------------------------------
-    # Build document content
-    # --------------------------------------------------------
+    visible_cols = [c for c in columns if c["name"] in allowed_columns]
+    columns_text = "\n".join(
+        f"- {col['name']} ({col['type']})" for col in visible_cols
+    )
+    questions_text = "\n".join(f"- {q}" for q in questions)
+    joins_text = "\n".join(f"- {j}" for j in joins) if joins else "- None"
 
     page_content = f"""
 TABLE NAME:
 {table_name}
 
 PURPOSE / BUSINESS MEANING:
-{definition['purpose']}
+{purpose}
 
-COLUMN SCHEMAS AND SEMANTIC MEANINGS:
+COLUMN SCHEMAS:
 {columns_text}
 
 BUSINESS QUESTIONS THIS TABLE CAN ANSWER:
-{business_questions}
+{questions_text}
 
 SAMPLE ANALYTICAL JOINS:
 {joins_text}
@@ -445,59 +198,127 @@ SAMPLE ANALYTICAL JOINS:
 TENANT CONTEXT:
 This document belongs to tenant '{tenant_id}'.
 All queries involving this table must preserve tenant isolation.
-
-ACCESS CONTROL:
-Only users whose application roles are included in the
-allowed_roles metadata may retrieve this document.
-Column-level permissions must also be enforced independently.
 """.strip()
-
-    # --------------------------------------------------------
-    # Build document metadata
-    # --------------------------------------------------------
 
     metadata = {
         "table_name": table_name,
         "tenant_id": tenant_id,
-        "allowed_roles": definition["allowed_roles"],
-        "allowed_columns": definition["allowed_columns"],
-        "doc_version": DOC_VERSION,
+        "allowed_roles": allowed_roles,
+        "allowed_columns": allowed_columns,
+        "doc_version": settings.doc_version,
         "is_active": True,
-        "document_type": "enterprise_data_catalog"
+        "document_type": "enterprise_data_catalog",
     }
 
-    return Document(
-        page_content=page_content,
-        metadata=metadata
-    )
+    return Document(page_content=page_content, metadata=metadata)
 
 
-# ============================================================
-# PUBLIC EXPORT FUNCTION
-# ============================================================
+def get_enterprise_catalog_documents(
+    tenant_id: Optional[str] = None,
+) -> List[Document]:
+    """Generate catalog documents from live ``quantquery.db`` for all tenants."""
+    conn = sqlite3.connect(str(settings.quantquery_db_path))
+    try:
+        tenants = [tenant_id] if tenant_id else _get_tenants_from_db(conn)
+        db_tables = _introspect_db_tables(conn)
+    finally:
+        conn.close()
 
-def get_enterprise_catalog_documents() -> List[Document]:
-    """
-    Loads and returns enterprise catalog documents.
+    documents: List[Document] = []
+    for t_id in tenants:
+        for table_name, columns in db_tables.items():
+            allowed_roles = _roles_for_table(table_name)
+            if not allowed_roles:
+                continue
+            all_col_names = [c["name"] for c in columns]
+            allowed_cols = _columns_for_table_and_roles(
+                table_name, all_col_names, allowed_roles
+            )
+            if not allowed_cols:
+                continue
+            documents.append(
+                build_catalog_document(
+                    table_name=table_name,
+                    columns=columns,
+                    tenant_id=t_id,
+                    allowed_roles=allowed_roles,
+                    allowed_columns=allowed_cols,
+                )
+            )
+    return documents
 
-    Each document represents a table or business domain entity.
 
-    Returns:
-        List[Document]: LangChain documents ready for
-        chunking, embedding, and vector indexing.
-    """
+def _extract_pdf_text(pdf_path: Path) -> str:
+    """Extract text from a PDF using ``pypdf`` (with graceful fallback)."""
+    try:
+        from pypdf import PdfReader  # type: ignore
 
-    tenant_id = DEFAULT_TENANT_ID
+        reader = PdfReader(str(pdf_path))
+        pages = [page.extract_text() or "" for page in reader.pages]
+        return "\n\n".join(p.strip() for p in pages if p.strip())
+    except ImportError as exc:
+        raise RuntimeError(
+            "pypdf is required to extract text from PDFs. "
+            "Install dependencies via: pip install -r requirements.txt"
+        ) from exc
 
-    documents = []
 
-    for definition in CATALOG_DEFINITIONS:
+def load_pdf_documents() -> List[Document]:
+    """Load all PDFs described in ``pdfs_metadata.json`` with ACL metadata."""
+    manifest_path = settings.pdf_manifest_path
+    if not manifest_path.exists():
+        return []
 
-        document = build_catalog_document(
-            definition=definition,
-            tenant_id=tenant_id
+    with manifest_path.open("r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+
+    documents: List[Document] = []
+    allowed_roles_set = set(settings.allowed_roles)
+
+    for item in manifest:
+        filename = item["filename"]
+        raw_path = Path(item["filepath"])
+        pdf_path = (
+            raw_path
+            if raw_path.is_absolute()
+            else (settings.pdf_dir / filename)
+        )
+        if not pdf_path.exists():
+            continue
+
+        text = _extract_pdf_text(pdf_path)
+        if not text:
+            continue
+
+        meta = dict(item.get("metadata", {}))
+        doc_roles = [
+            r.strip().lower()
+            for r in meta.get("allowed_roles", [])
+            if isinstance(r, str) and r.strip().lower() in allowed_roles_set
+        ]
+        if not doc_roles:
+            continue
+
+        documents.append(
+            Document(
+                page_content=text,
+                metadata={
+                    "table_name": filename,
+                    "filename": filename,
+                    "tenant_id": meta.get("tenant_id", "global"),
+                    "allowed_roles": doc_roles,
+                    "doc_version": meta.get("doc_version", "v1"),
+                    "is_active": bool(meta.get("is_active", True)),
+                    "document_type": "enterprise_policy_pdf",
+                },
+            )
         )
 
-        documents.append(document)
-
     return documents
+
+
+def get_all_rag_documents(
+    tenant_id: Optional[str] = None,
+) -> List[Document]:
+    """Return both live DB catalog documents and enterprise PDF documents."""
+    return get_enterprise_catalog_documents(tenant_id=tenant_id) + load_pdf_documents()
