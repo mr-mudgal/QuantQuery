@@ -109,6 +109,7 @@ class Settings:
     default_tenant_id: str
     default_user_id: str
     max_query_rows: int
+    max_sql_retries: int
 
     allow_db_writes: bool
     write_allowed_roles: List[str]
@@ -127,6 +128,8 @@ class Settings:
     final_top_k: int
     doc_version: str
     include_inactive_docs: bool
+    base_model: str
+    max_retries: int
 
 
 def load_settings() -> Settings:
@@ -173,6 +176,7 @@ def load_settings() -> Settings:
         ).strip(),
         default_user_id=os.getenv("DEFAULT_USER_ID", "u_alice_finops").strip(),
         max_query_rows=_parse_int("MAX_QUERY_ROWS", 100),
+        max_sql_retries=_parse_int("MAX_SQL_RETRIES", 3),
         allow_db_writes=_parse_bool("ALLOW_DB_WRITES", False),
         write_allowed_roles=_parse_csv("WRITE_ALLOWED_ROLES", ""),
         enable_audit_logging=_parse_bool("ENABLE_AUDIT_LOGGING", True),
@@ -194,6 +198,8 @@ def load_settings() -> Settings:
         final_top_k=_parse_int("FINAL_TOP_K", 3),
         doc_version=os.getenv("DOC_VERSION", "v2").strip(),
         include_inactive_docs=_parse_bool("INCLUDE_INACTIVE_DOCS", False),
+        base_model=os.getenv("BASE_MODEL", "llama3.2:latest").strip(),
+        max_retries=_parse_int("MAX_RETRIES", 3)
     )
 
 
