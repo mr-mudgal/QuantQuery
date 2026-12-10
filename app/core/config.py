@@ -130,6 +130,11 @@ class Settings:
     include_inactive_docs: bool
     base_model: str
     max_retries: int
+    sandbox_image: str
+    sandbox_output_dir: Path
+    sandbox_timeout_seconds: int
+    max_python_retries: int
+    compaction_message_limit: int
 
 
 def load_settings() -> Settings:
@@ -199,7 +204,16 @@ def load_settings() -> Settings:
         doc_version=os.getenv("DOC_VERSION", "v2").strip(),
         include_inactive_docs=_parse_bool("INCLUDE_INACTIVE_DOCS", False),
         base_model=os.getenv("BASE_MODEL", "llama3.2:latest").strip(),
-        max_retries=_parse_int("MAX_RETRIES", 3)
+        max_retries=_parse_int("MAX_RETRIES", 3),
+        sandbox_image=os.getenv(
+            "SANDBOX_IMAGE", "quantquery-sandbox:latest"
+        ).strip(),
+        sandbox_output_dir=_resolve_path(
+            "SANDBOX_OUTPUT_DIR", "app/data/artifacts"
+        ),
+        sandbox_timeout_seconds=_parse_int("SANDBOX_TIMEOUT_SECONDS", 15),
+        max_python_retries=_parse_int("MAX_PYTHON_RETRIES", 3),
+        compaction_message_limit=_parse_int("COMPACTION_MESSAGE_LIMIT", 6),
     )
 
 
