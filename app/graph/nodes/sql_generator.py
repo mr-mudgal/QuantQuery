@@ -1,19 +1,13 @@
 from core.config import settings
-from langchain.chat_models import init_chat_model
 from langchain_core.prompts import ChatPromptTemplate
 from graph.state import GeneratedSQL, QuantQueryState
+from llm.provider import get_structured_model
 
-
-MODEL_NAME = settings.base_model
-
-llm = init_chat_model(
-    model=MODEL_NAME,
-    model_provider="ollama",
-    base_url=settings.ollama_base_url,
+structured_llm = get_structured_model(
+    GeneratedSQL,
+    model_name=settings.base_model,
     temperature=0,
 )
-
-structured_llm = llm.with_structured_output(GeneratedSQL)
 
 SQL_GENERATOR_PROMPT = ChatPromptTemplate.from_messages(
     [

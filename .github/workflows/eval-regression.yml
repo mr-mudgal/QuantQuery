@@ -1,0 +1,43 @@
+name: QuantQuery G-Eval Regression Gate
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  geval-regression:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Prepare .env for CI
+        run: cp .env.example .env
+
+      - name: Seed database, RBAC users, and PDF corpus
+        env:
+          PYTHONPATH: app
+        run: python app/scripts/seed_all.py
+
+      - name: Run G-Eval & Security Regression Suite
+        env:
+          PYTHONPATH: app
+          LLM_BACKEND: ${{ vars.LLM_BACKEND || 'cloud' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+          LANGSMITH_TRACING: ${{ vars.LANGSMITH_TRACING || 'false' }}
+        run: python eval/run_geval.py

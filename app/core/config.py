@@ -135,6 +135,16 @@ class Settings:
     sandbox_timeout_seconds: int
     max_python_retries: int
     compaction_message_limit: int
+    llm_backend: str
+    cloud_model: str
+    cloud_model_provider: str
+    vllm_base_url: str
+    vllm_model: str
+    gpu_vram_budget_gb: float
+    langsmith_tracing: bool
+    langsmith_project: str
+    langsmith_api_key: str
+    postgres_uri: str
 
 
 def load_settings() -> Settings:
@@ -214,6 +224,27 @@ def load_settings() -> Settings:
         sandbox_timeout_seconds=_parse_int("SANDBOX_TIMEOUT_SECONDS", 15),
         max_python_retries=_parse_int("MAX_PYTHON_RETRIES", 3),
         compaction_message_limit=_parse_int("COMPACTION_MESSAGE_LIMIT", 6),
+        llm_backend=os.getenv("LLM_BACKEND", "ollama").strip().lower(),
+        cloud_model=os.getenv("CLOUD_MODEL", "gpt-4o").strip(),
+        cloud_model_provider=os.getenv(
+            "CLOUD_MODEL_PROVIDER", "openai"
+        ).strip(),
+        vllm_base_url=os.getenv(
+            "VLLM_BASE_URL", "http://localhost:8001/v1"
+        ).strip(),
+        vllm_model=os.getenv(
+            "VLLM_MODEL", "llama3.2:latest"
+        ).strip(),
+        gpu_vram_budget_gb=_parse_float("GPU_VRAM_BUDGET_GB", 16.0),
+        langsmith_tracing=_parse_bool("LANGSMITH_TRACING", False),
+        langsmith_project=os.getenv(
+            "LANGSMITH_PROJECT", "quantquery-prod"
+        ).strip(),
+        langsmith_api_key=os.getenv("LANGSMITH_API_KEY", "").strip(),
+        postgres_uri=os.getenv(
+            "POSTGRES_URI",
+            "postgresql://quantquery:quantquery@localhost:5432/quantquery",
+        ).strip(),
     )
 
 

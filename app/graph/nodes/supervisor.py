@@ -1,19 +1,14 @@
 from core.config import settings
-from langchain.chat_models import init_chat_model
 from langchain_core.prompts import ChatPromptTemplate
 from graph.state import QuantQueryState, RouteDecision
 from core.security import inspect_prompt_safety, sanitize_retrieved_context
+from llm.provider import get_structured_model
 
-MODEL_NAME = settings.base_model
-
-llm = init_chat_model(
-        model=MODEL_NAME,
-        model_provider="ollama",
-        base_url=settings.ollama_base_url,
-        temperature=0,
-    )
-
-structured_llm = llm.with_structured_output(RouteDecision)
+structured_llm = get_structured_model(
+    RouteDecision,
+    model_name=settings.base_model,
+    temperature=0,
+)
 
 SUPERVISOR_PROMPT = ChatPromptTemplate.from_messages(
         [

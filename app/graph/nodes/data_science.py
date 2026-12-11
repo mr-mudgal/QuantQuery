@@ -6,21 +6,17 @@ import json
 import re
 from typing import Any, Dict, List
 
-from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
 from core.config import settings
 from graph.state import QuantQueryState
+from llm.provider import get_chat_model
 from tools.sandbox_runner import run_python_in_sandbox
 
-MODEL_NAME = getattr(settings, "base_model", settings.hyde_model)
-
-llm = init_chat_model(
-    model=MODEL_NAME,
-    model_provider="ollama",
-    base_url=settings.ollama_base_url,
+llm = get_chat_model(
+    model_name=getattr(settings, "base_model", settings.hyde_model),
     temperature=0,
 )
 

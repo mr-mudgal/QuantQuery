@@ -1,0 +1,73 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: quantquery-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-quantquery}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-quantquery}
+      POSTGRES_DB: ${POSTGRES_DB:-quantquery}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quantquery} -d ${POSTGRES_DB:-quantquery}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ai-service:
+    image: python:3.13-slim
+    container_name: quantquery-ai-service
+    working_dir: /workspace
+    env_file:
+      - ../.env
+    environment:
+      PYTHONPATH: /workspace/app
+      POSTGRES_URI: postgresql://${POSTGRES_USER:-quantquery}:${POSTGRES_PASSWORD:-quantquery}@postgres:5432/${POSTGRES_DB:-quantquery}
+      OLLAMA_BASE_URL: ${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt &&
+      python app/main.py"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ..:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    image: node:22-alpine
+    container_name: quantquery-gateway
+    working_dir: /gateway
+    environment:
+      PORT: 3000
+      AI_SERVICE_URL: http://ai-service:8000
+      USERS_RBAC_PATH: /app/data/users_rbac.json
+      JWT_SECRET: ${JWT_SECRET:-}
+      GATEWAY_RATE_LIMIT_PER_MIN: ${GATEWAY_RATE_LIMIT_PER_MIN:-20}
+    command: >
+      sh -c "npm install && npm run dev"
+    ports:
+      - "3000:3000"
+    volumes:
+      - .:/gateway
+      - ../app/data/users_rbac.json:/app/data/users_rbac.json:ro
+    depends_on:
+      - ai-service
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: quantquery-ollama
+    profiles:
+      - offline
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  postgres_data:
+  ollama_data:

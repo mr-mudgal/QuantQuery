@@ -7,19 +7,17 @@ the live database schema without hardcoded table or column definitions.
 from __future__ import annotations
 
 import sqlite3
-from langchain.chat_models import init_chat_model
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
 from core.config import settings
+from llm.provider import get_chat_model
 
 
 def get_hyde_llm():
-    """Initialize the local Ollama chat model configured in ``.env``."""
-    return init_chat_model(
-        model=settings.hyde_model,
-        model_provider="ollama",
-        base_url=settings.ollama_base_url,
+    """Initialize the HyDE chat model via centralized ``llm.provider``."""
+    return get_chat_model(
+        model_name=settings.hyde_model,
         temperature=settings.hyde_temperature,
     )
 
