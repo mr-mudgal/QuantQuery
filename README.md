@@ -29,6 +29,20 @@ Enterprise AI analytics assistants fail in production for four reasons:
 
 ---
 
+## 🖥️ Web UI Preview
+
+### 1. User Query & HITL DBA Approval Gate
+*Persona `Bob Mercer (u_bob_hr)` submits an analytics query; the Supervisor routes to `sql_analytics` and pauses at `dba_interrupt` for authorized DBA review.*
+
+![QuantQuery UI — User Query and HITL DBA Approval](docs/screenshots/ui_hitl_approval.png)
+
+### 2. Approved Execution & Result
+*Authorized DBA `Carol Lin` approves the SQL query, resuming the LangGraph workflow to completion.*
+
+![QuantQuery UI — Approved SQL Execution](docs/screenshots/ui_approved_execution.png)
+
+---
+
 ## 🏗️ System Architecture
 
 ```mermaid

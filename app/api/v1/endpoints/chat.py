@@ -176,12 +176,14 @@ def query_stream():
             ):
                 if mode == "messages":
                     msg_chunk, metadata = chunk
+                    node_name = metadata.get("langgraph_node")
                     content = getattr(msg_chunk, "content", "")
-                    if content:
+                    # Stream natural-language tokens from reporter (skip internal JSON nodes)
+                    if content and node_name == "reporter":
                         yield _sse_event(
                             {
                                 "type": "token",
-                                "node": metadata.get("langgraph_node"),
+                                "node": node_name,
                                 "content": content,
                             }
                         )
