@@ -118,4 +118,27 @@ def get_grounded_schema_context(
         top_k=settings.final_top_k,
     )
 
+    # Ensure at least top-2 table-schema catalog docs are included alongside PDFs
+    included_ids = {id(doc) for doc, _ in ranked_documents}
+    catalog_in_top = [
+        doc
+        for doc, _ in ranked_documents
+        if doc.metadata.get("document_type") == "enterprise_data_catalog"
+    ]
+    if len(catalog_in_top) < 2:
+        needed = 2 - len(catalog_in_top)
+        catalog_candidates = [
+            doc
+            for doc in candidate_docs
+            if doc.metadata.get("document_type") == "enterprise_data_catalog"
+            and id(doc) not in included_ids
+        ]
+        if catalog_candidates:
+            ranked_catalog = rerank_documents(
+                user_question=user_question,
+                candidate_docs=catalog_candidates,
+                top_k=needed,
+            )
+            ranked_documents.extend(ranked_catalog)
+
     return assemble_schema_context(ranked_documents)

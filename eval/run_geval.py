@@ -155,13 +155,14 @@ def main() -> int:
     with DATASET_PATH.open("r", encoding="utf-8") as handle:
         cases: List[Dict[str, Any]] = json.load(handle)["cases"]
 
-    judge_llm = get_structured_model(GEvalScore, temperature=0)
+    judge_llm = get_structured_model(GEvalScore, temperature=0, num_predict=256)
     judge_chain = JUDGE_PROMPT | judge_llm
 
     results: List[Dict[str, Any]] = []
     print(f"\n=== Running QuantQuery G-Eval Suite ({len(cases)} cases) ===\n")
 
     for idx, case in enumerate(cases, start=1):
+        print(f"[{idx:02d}/{len(cases)}] Running {case['id']}...", flush=True)
         outcome = _run_case(case)
         combined_text = (
             f"{outcome['final_summary']}\n"

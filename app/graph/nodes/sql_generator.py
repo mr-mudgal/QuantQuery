@@ -7,6 +7,7 @@ structured_llm = get_structured_model(
     GeneratedSQL,
     model_name=settings.base_model,
     temperature=0,
+    num_predict=512,
 )
 
 SQL_GENERATOR_PROMPT = ChatPromptTemplate.from_messages(
@@ -17,7 +18,9 @@ SQL_GENERATOR_PROMPT = ChatPromptTemplate.from_messages(
             "Generate a single valid SQLite query using ONLY the tables, columns, "
             "and business rules provided in the grounded schema context.\n"
             "Do not invent table or column names, and do not wrap the SQL in "
-            "markdown code fences.\n"
+            "markdown code fences. Keep reasoning concise (1-2 sentences).\n"
+            "Always return valid JSON with ALL 3 required keys: "
+            '"reasoning" (string), "sql_query" (string), and "target_tables" (list of table names).\n'
             "If the user's question requires a column or concept that does not exist "
             "in the schema context, do NOT invent a column name — set sql_query to "
             '"" (empty string) and explain what is missing in reasoning.',

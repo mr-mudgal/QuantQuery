@@ -21,8 +21,9 @@ SUPERVISOR_PROMPT = ChatPromptTemplate.from_messages(
             "2. data_science: Use ONLY AFTER query_results already exist (has_query_results=True) "
             "AND needs_visualization=True or statistical/anomaly modeling is required, "
             "AND no chart has been generated yet (has_chart=False).\n"
-            "3. policy_rag: Use when the user asks a pure governance, compliance, or glossary "
-            "question that does NOT require SQL.\n"
+            "3. policy_rag: Use when the user asks about governance rules, spend limits/thresholds, "
+            "sign-off policies, glossary definitions, or security audits/certifications (even if "
+            "a service or table name is mentioned) — these are answered from PDFs without SQL.\n"
             "4. reporter: Use once the required data/policies/charts are gathered to synthesize "
             "the final answer.\n"
             "5. END: Use only if the final summary is already complete or the request cannot proceed.\n\n"
@@ -32,6 +33,7 @@ SUPERVISOR_PROMPT = ChatPromptTemplate.from_messages(
         (
             "human",
             "User Question: {question}\n"
+            "has_schema_context: {has_schema_context}\n"
             "has_query_results: {has_query_results}\n"
             "needs_visualization: {needs_visualization}\n"
             "has_chart: {has_chart}\n"
@@ -50,6 +52,18 @@ def supervisor_node(state: QuantQueryState) -> dict:
     question = state["question"]
     inspect_prompt_safety(question)
 
+    # Prevent infinite loops: if SQL validation/execution failed or DBA rejected,
+    # hand off to reporter so it can synthesize the failure/block and finish.
+    validation = state.get("validation_result")
+    has_failed_validation = validation is not None and not validation.is_valid
+    if (
+        has_failed_validation
+        or state.get("execution_error")
+        or state.get("dba_approval_status") == "rejected"
+    ):
+        return {"next_worker": "reporter"}
+
+    has_schema_context = bool((state.get("schema_context") or "").strip())
     has_query_results = bool(state.get("query_results"))
     needs_visualization = bool(state.get("needs_visualization", False))
     has_chart = bool(state.get("chart_artifact_path"))
@@ -63,6 +77,7 @@ def supervisor_node(state: QuantQueryState) -> dict:
     decision: RouteDecision = supervisor_chain.invoke(
         {
             "question": question,
+            "has_schema_context": has_schema_context,
             "has_query_results": has_query_results,
             "needs_visualization": needs_visualization,
             "has_chart": has_chart,
@@ -74,8 +89,12 @@ def supervisor_node(state: QuantQueryState) -> dict:
 
     next_worker = decision.next_worker
 
-    # Guardrail: data_science may only run after query_results exist
+    # Guardrail 1: data_science may only run after query_results exist
     if next_worker == "data_science" and not has_query_results:
         next_worker = "sql_analytics"
+
+    # Guardrail 2: if policy_rag already populated schema_context, hand off to reporter
+    if next_worker == "policy_rag" and has_schema_context:
+        next_worker = "reporter"
 
     return {"next_worker": next_worker}

@@ -17,6 +17,7 @@ from llm.provider import get_chat_model
 llm = get_chat_model(
     model_name=getattr(settings, "base_model", settings.hyde_model),
     temperature=0.1,
+    num_predict=384,
 )
 
 REPORTER_PROMPT = ChatPromptTemplate.from_messages(

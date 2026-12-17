@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Iterator, Optional
 
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from flask import Blueprint, Response, jsonify, request, send_from_directory, stream_with_context
 
 from core.config import (
     can_role_write,
     filter_allowed_roles,
     get_user_context,
+    get_users_rbac,
     settings,
 )
 from core.security import inspect_prompt_safety
@@ -127,6 +128,18 @@ def _extract_interrupt_payload(snapshot: Any) -> Optional[Dict[str, Any]]:
     first = interrupts[0]
     value = getattr(first, "value", first)
     return value if isinstance(value, dict) else {"value": value}
+
+
+@chat_bp.route("/api/v1/users", methods=["GET"])
+def list_users():
+    """Return available RBAC user personas from quantquery.db / .env."""
+    return jsonify({"users": get_users_rbac()}), 200
+
+
+@chat_bp.route("/api/v1/artifacts/<path:filename>", methods=["GET"])
+def get_artifact(filename: str):
+    """Serve generated chart artifacts from SANDBOX_OUTPUT_DIR."""
+    return send_from_directory(str(settings.sandbox_output_dir), filename)
 
 
 @chat_bp.route("/api/v1/query/stream", methods=["POST"])

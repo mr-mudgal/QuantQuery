@@ -58,12 +58,16 @@ def get_chat_model(
                 **kwargs,
             )
 
+        ollama_kwargs = dict(kwargs)
+        if "qwen3" in (model_name or settings.base_model).lower():
+            ollama_kwargs.setdefault("reasoning", False)
+
         return init_chat_model(
             model=model_name or settings.base_model,
             model_provider="ollama",
             base_url=settings.ollama_base_url,
             temperature=temperature,
-            **kwargs,
+            **ollama_kwargs,
         )
 
     raise ValueError(
